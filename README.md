@@ -34,3 +34,5 @@ http://google-gruyere.appspot.com/494361624979906487640440795552282233170/
 Для запуска воспользуемся командой:
 
 $ sudo python3 scapy_test.py --capture google-gruyere.appspot.com --timeout 30 --output traffic_1.pcap
+
+Пример ответа 1 сохранен в файле traffic_1.pcap.

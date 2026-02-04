@@ -2,6 +2,8 @@ import argparse
 import socket
 import random
 import time
+import gzip
+import io
 from urllib.parse import urlparse
 from scapy.layers.inet import IP, TCP
 from scapy.sendrecv import sr1, send
@@ -112,27 +114,43 @@ def capture_traffic(hostname, timeout=30, output_file=None):
 
 
 def analyze_packets(packets):
-    """Базовый анализ перехваченных пакетов."""
+    """Анализ перехваченных HTTP-пакетов с поддержкой gzip."""
     if not packets:
         print("Нет пакетов для анализа")
         return
 
-    http_data = []
+    http_messages = []
+
     for pkt in packets:
         if pkt.haslayer('Raw'):
-            try:
-                data = pkt['Raw'].load.decode('utf-8', errors='ignore')
-                if 'HTTP' in data or 'GET' in data or 'POST' in data:
-                    http_data.append(data)
-            except:
-                pass
+            raw = pkt['Raw'].load
 
-    print(f"Найдено HTTP-сообщений: {len(http_data)}")
+            # Проверка gzip-сжатия
+            if b'Content-Encoding: gzip' in raw:
+                try:
+                    body = raw.split(b'\r\n\r\n', 1)[1]
+                    decompressed = gzip.GzipFile(
+                        fileobj=io.BytesIO(body)
+                    ).read().decode('utf-8', errors='ignore')
+                    http_messages.append(decompressed)
+                except Exception:
+                    pass
+            else:
+                try:
+                    data = raw.decode('utf-8', errors='ignore')
+                    if 'HTTP' in data or 'GET' in data or 'POST' in data:
+                        http_messages.append(data)
+                except Exception:
+                    pass
 
-    # Выводим первые несколько HTTP-сообщений
-    for i, data in enumerate(http_data[:3], 1):
-        print(f"HTTP-сообщение {i} (первые 300 символов)")
-        print(data[:300])
+    print(f"Найдено HTTP-сообщений: {len(http_messages)}")
+
+    for i, msg in enumerate(http_messages[:3], 1):
+        print(f"\nHTTP-сообщение {i} (первые 300 символов):")
+        print(msg[:300])
+
+    # TODO этап 4: анализ XSS
+
 
     # TODO для этапа 4: добавить анализ на наличие XSS-полезных нагрузок
     # TODO для этапа 4: добавить поиск отраженных XSS в ответах сервера
