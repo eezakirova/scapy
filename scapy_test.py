@@ -4,6 +4,7 @@ import random
 import time
 import gzip
 import io
+import re
 from urllib.parse import urlparse
 from scapy.layers.inet import IP, TCP
 from scapy.sendrecv import sr1, send
@@ -93,9 +94,10 @@ def capture_traffic(hostname, timeout=30, output_file=None):
         return None
 
     print(f"Начало перехвата трафика для {hostname} ({dest_ip})...")
+
     print(f"Перехват в течение {timeout} секунд...")
 
-    # BPF-фильтр: HTTP-трафик (порт 80) к указанному хосту
+    # BPF-фильтр: только HTTP-трафик к нужному хосту
     bpf_filter = f"host {dest_ip} and tcp port 80"
 
     packets = sniff(
@@ -112,48 +114,78 @@ def capture_traffic(hostname, timeout=30, output_file=None):
     return packets
 
 
-
 def analyze_packets(packets):
-    """Анализ перехваченных HTTP-пакетов с поддержкой gzip."""
+    """Анализ перехваченных пакетов на наличие XSS (regex + контекст)."""
+
     if not packets:
         print("Нет пакетов для анализа")
         return
 
-    http_messages = []
+    requests = []
+    responses = []
 
+    # ---------- СБОР HTTP ----------
     for pkt in packets:
         if pkt.haslayer('Raw'):
-            raw = pkt['Raw'].load
+            try:
+                data = pkt['Raw'].load.decode('utf-8', errors='ignore')
 
-            # Проверка gzip-сжатия
-            if b'Content-Encoding: gzip' in raw:
-                try:
-                    body = raw.split(b'\r\n\r\n', 1)[1]
-                    decompressed = gzip.GzipFile(
-                        fileobj=io.BytesIO(body)
-                    ).read().decode('utf-8', errors='ignore')
-                    http_messages.append(decompressed)
-                except Exception:
-                    pass
-            else:
-                try:
-                    data = raw.decode('utf-8', errors='ignore')
-                    if 'HTTP' in data or 'GET' in data or 'POST' in data:
-                        http_messages.append(data)
-                except Exception:
-                    pass
+                if data.startswith(("GET", "POST")):
+                    requests.append(data)
 
-    print(f"Найдено HTTP-сообщений: {len(http_messages)}")
+                if data.startswith("HTTP/"):
+                    responses.append(data)
 
-    for i, msg in enumerate(http_messages[:3], 1):
-        print(f"\nHTTP-сообщение {i} (первые 300 символов):")
-        print(msg[:300])
+            except Exception:
+                pass
 
-    # TODO этап 4: анализ XSS
+    print(f"Найдено HTTP-запросов: {len(requests)}")
+    print(f"Найдено HTTP-ответов: {len(responses)}")
 
+    # ---------- XSS ПАТТЕРНЫ (НЕ СПИСОК PAYLOADS) ----------
+    xss_patterns = {
+        "HTML-тег с JS": r"<\s*(script|img|svg|iframe|body)[^>]*>",
+        "JS-обработчик событий": r"on\w+\s*=",
+        "Inline JavaScript": r"(alert|confirm|prompt)\s*\(",
+        "Доступ к cookie": r"document\.cookie",
+        "javascript URI": r"javascript\s*:",
+    }
 
-    # TODO для этапа 4: добавить анализ на наличие XSS-полезных нагрузок
-    # TODO для этапа 4: добавить поиск отраженных XSS в ответах сервера
+    found_patterns = set()
+
+    # ---------- ПОИСК В ЗАПРОСАХ ----------
+    print("\nАнализ HTTP-запросов на XSS:")
+    for req in requests:
+        for name, pattern in xss_patterns.items():
+            if re.search(pattern, req, re.IGNORECASE):
+                found_patterns.add(pattern)
+                print("[!] Возможная XSS-активность в запросе")
+                print(f"    Тип: {name}")
+                print(f"    Фрагмент:\n{req[:300]}")
+                print("-" * 50)
+
+    if not found_patterns:
+        print("XSS-признаки в запросах не обнаружены")
+
+    # ---------- ПОИСК ОТРАЖЁННОГО XSS ----------
+    print("\nАнализ HTTP-ответов на отражённый XSS:")
+    reflected = False
+
+    for resp in responses:
+        for pattern in found_patterns:
+            if re.search(pattern, resp, re.IGNORECASE):
+                reflected = True
+                print("[!!!] ОБНАРУЖЕН ОТРАЖЁННЫЙ XSS")
+                print(f"    Совпадение по паттерну: {pattern}")
+                print(f"    Фрагмент ответа:\n{resp[:300]}")
+                print("-" * 50)
+                break
+
+    if not reflected:
+        print("Признаки отражённого XSS не обнаружены")
+
+    print("\nАнализ завершён")
+
 
 
 def analyze_saved_traffic(pcap_file):
@@ -251,4 +283,3 @@ def main():
 
 if __name__ == '__main__':
     main()
-
