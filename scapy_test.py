@@ -91,16 +91,24 @@ def capture_traffic(hostname, timeout=30, output_file=None):
         return None
 
     print(f"Начало перехвата трафика для {hostname} ({dest_ip})...")
+    print(f"Перехват в течение {timeout} секунд...")
 
-    packets = None  # TODO настройте перехват трафика
+    # BPF-фильтр: HTTP-трафик (порт 80) к указанному хосту
+    bpf_filter = f"host {dest_ip} and tcp port 80"
 
-    # print(f"Перехвачено пакетов: {len(packets)}")
+    packets = sniff(
+        filter=bpf_filter,
+        timeout=timeout
+    )
+
+    print(f"Перехвачено пакетов: {len(packets)}")
 
     if output_file and packets:
         wrpcap(output_file, packets)
         print(f"Трафик сохранен в {output_file}")
 
     return packets
+
 
 
 def analyze_packets(packets):
